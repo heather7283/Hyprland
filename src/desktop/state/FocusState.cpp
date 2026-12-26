@@ -15,6 +15,8 @@
 #include "../../event/EventBus.hpp"
 #include "../../workspace/query/Query.hpp"
 
+#include <hyprutils/utils/ScopeGuard.hpp>
+
 using namespace Desktop;
 
 #define COMMA ,
@@ -62,7 +64,13 @@ static SFullscreenWorkspaceFocusResult onFullscreenWorkspaceFocusWindow(PHLWINDO
             [[fallthrough]];
         case 1:
             // replace fullscreen using the layoutHandled mode from prev FS window
-            Fullscreen::controller()->setFullscreenMode(FSWINDOW, Fullscreen::FSMODE_NONE);
+            {
+                // Keep the outgoing window's geometry while the incoming window takes over fullscreen.
+                // Its tiled geometry is restored when fullscreen is reset.
+                Hyprutils::Utils::CScopeGuard x([&] { Fullscreen::controller()->m_layoutRecalcHeld = false; });
+                Fullscreen::controller()->m_layoutRecalcHeld = true;
+                Fullscreen::controller()->setFullscreenMode(FSWINDOW, Fullscreen::FSMODE_NONE);
+            }
             Fullscreen::controller()->setFullscreenMode(pWindow, FSMODE_INTERNAL, std::nullopt, LAYOUT_HANDLED);
             break;
 

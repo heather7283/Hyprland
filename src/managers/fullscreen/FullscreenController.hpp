@@ -63,6 +63,10 @@ namespace Fullscreen {
         // In order to avoid re-setting an FS window's size over and over again if it's FS and already set to the correct value.
         bool m_windowPosSettingQueued = false;
 
+        // While true, layout recalculation and size reporting are skipped for the outgoing window.
+        // Used during fullscreen transfers so it keeps its current geometry until fullscreen is reset.
+        bool m_layoutRecalcHeld = false;
+
       private:
         struct SFsHandlersForWorkspace {
             const WP<IFullscreenHandler> TILED_FS_HANDLER;
