@@ -8,9 +8,11 @@
 #include "../../desktop/view/Group.hpp"
 #include "../../managers/eventLoop/EventLoopManager.hpp"
 #include "../../managers/fullscreen/FullscreenController.hpp"
-#include "../pass/BorderPassElement.hpp"
+#include "../pass/RectPassElement.hpp"
 #include "../Renderer.hpp"
 #include "../WindowRenderPresentation.hpp"
+#include "../../layout/space/Space.hpp"
+#include "../../workspace/HLWorkspace.hpp"
 #include "../../state/MonitorState.hpp"
 
 CHyprBorderDecoration::CHyprBorderDecoration(PHLWINDOW pWindow) :
@@ -24,6 +26,11 @@ SDecorationPositioningInfo CHyprBorderDecoration::getPositioningInfo() {
 
     if (doesntWantBorders())
         m_extents = {{}, {}};
+
+    // When a group bar is present, the top border is never shown and must not
+    // take up layout space – the group bar replaces it entirely.
+    if (m_window->presentation().decoration(DECORATION_GROUPBAR))
+        m_extents.topLeft.y = 0;
 
     SDecorationPositioningInfo info;
     info.priority       = 10000;
@@ -58,37 +65,63 @@ void CHyprBorderDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR pMonito
     if (m_assignedGeometry.width < m_extents.topLeft.x + 1 || m_assignedGeometry.height < m_extents.topLeft.y + 1)
         return;
 
-    CBox windowBox = assignedBoxGlobal(presentation).translate(-pMonitor->m_position + presentation.floatingOffset).expand(-borderSize()).scale(pMonitor->m_scale).round();
+    CBox windowBox = assignedBoxGlobal(presentation).translate(-pMonitor->m_position + presentation.floatingOffset).expand(-this->borderSize()).scale(pMonitor->m_scale).round();
 
     if (windowBox.width < 1 || windowBox.height < 1)
         return;
 
-    const auto                      GRADIENT         = m_gradient.renderState();
-    int                             borderSize       = this->borderSize();
-    const auto                      ROUNDINGBASE     = m_window->presentation().rounding();
-    const auto                      ROUNDING         = ROUNDINGBASE * pMonitor->m_scale;
-    const auto                      ROUNDINGPOWER    = m_window->presentation().roundingPower();
-    const auto                      CORRECTIONOFFSET = (borderSize * (M_SQRT2 - 1) * std::max(2.0 - ROUNDINGPOWER, 0.0));
-    const auto                      OUTERROUND       = ((ROUNDINGBASE + borderSize) - CORRECTIONOFFSET) * pMonitor->m_scale;
+    const auto GRADIENT   = m_gradient.renderState();
+    const int  borderSize = this->borderSize();
+    const auto color      = GRADIENT.current.m_colors.empty() ? CHyprColor{0} : GRADIENT.current.m_colors[0];
+    const int  bs         = std::round(borderSize * pMonitor->m_scale);
 
-    CBorderPassElement::SBorderData data;
-    data.box           = windowBox;
-    data.grad1         = GRADIENT.current;
-    data.round         = ROUNDING;
-    data.outerRound    = OUTERROUND;
-    data.roundingPower = ROUNDINGPOWER;
-    data.a             = a;
-    data.borderSize    = borderSize;
-    data.window        = m_window;
-
-    if (GRADIENT.transitioning) {
-        data.hasGrad2 = true;
-        data.grad1    = GRADIENT.previous;
-        data.grad2    = GRADIENT.current;
-        data.lerp     = GRADIENT.progress;
+    // Determine which edges should be suppressed:
+    // - tiled windows touching a screen edge
+    // - top edge when a group bar is present (regardless of position)
+    // Floating windows keep borders on all four sides.
+    bool edgeL = false, edgeR = false, edgeT = false, edgeB = false;
+    if (!m_window->isFloating()) {
+        if (const auto PWS = m_window->m_workspace; PWS && PWS->space()) {
+            const auto SURFACE = m_window->getWindowMainSurfaceBox();
+            const auto WORK    = PWS->space()->workArea();
+            edgeL              = STICKS(SURFACE.x, WORK.x);
+            edgeR              = STICKS(SURFACE.x + SURFACE.w, WORK.x + WORK.w);
+            edgeT              = STICKS(SURFACE.y, WORK.y);
+            edgeB              = STICKS(SURFACE.y + SURFACE.h, WORK.y + WORK.h);
+        }
+        // Group bar replaces the top border entirely.
+        if (m_window->presentation().decoration(DECORATION_GROUPBAR))
+            edgeT = true;
     }
 
-    g_pHyprRenderer->addPassElement(ctx, makeUnique<CBorderPassElement>(data));
+    // Draw each visible side as a rectangle.  Vertical sides extend one
+    // borderSize past the top / bottom edges and horizontal sides extend
+    // one borderSize past the left / right edges so that corners are
+    // continuous (opaque, no rounding).
+    if (!edgeL) {
+        CRectPassElement::SRectData r;
+        r.box   = {windowBox.x - bs, windowBox.y - bs, bs, windowBox.h + 2 * bs};
+        r.color = color;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(r));
+    }
+    if (!edgeR) {
+        CRectPassElement::SRectData r;
+        r.box   = {windowBox.x + windowBox.w, windowBox.y - bs, bs, windowBox.h + 2 * bs};
+        r.color = color;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(r));
+    }
+    if (!edgeT) {
+        CRectPassElement::SRectData r;
+        r.box   = {windowBox.x - bs, windowBox.y - bs, windowBox.w + 2 * bs, bs};
+        r.color = color;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(r));
+    }
+    if (!edgeB) {
+        CRectPassElement::SRectData r;
+        r.box   = {windowBox.x - bs, windowBox.y + windowBox.h, windowBox.w + 2 * bs, bs};
+        r.color = color;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(r));
+    }
 }
 
 eDecorationType CHyprBorderDecoration::getDecorationType() {
@@ -110,7 +143,7 @@ void CHyprBorderDecoration::updateWindow(PHLWINDOW) {
 }
 
 void CHyprBorderDecoration::damageEntire() {
-    if (!validMapped(m_window) || Fullscreen::controller()->getFullscreenModes(m_window.lock()).internal == Fullscreen::FSMODE_FULLSCREEN)
+    if (!validMapped(m_window) || Fullscreen::controller()->getFullscreenModes(m_window.lock()).internal != Fullscreen::FSMODE_NONE)
         return;
 
     const auto GLOBAL_BOX = assignedBoxGlobal();
@@ -212,7 +245,7 @@ int CHyprBorderDecoration::borderSize() const {
     if (!PWINDOW)
         return 0;
 
-    if ((PWINDOW->m_workspace && Fullscreen::controller()->getFullscreenModes(PWINDOW).internal == Fullscreen::FSMODE_FULLSCREEN) ||
+    if ((PWINDOW->m_workspace && Fullscreen::controller()->getFullscreenModes(PWINDOW).internal != Fullscreen::FSMODE_NONE) ||
         !PWINDOW->m_ruleApplicator->decorate().valueOrDefault()) {
         m_cachedBorderSize     = 0;
         m_borderSizeCacheDirty = false;
