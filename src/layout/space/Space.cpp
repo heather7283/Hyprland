@@ -9,6 +9,7 @@
 #include "../../config/ConfigValue.hpp"
 #include "../../event/EventBus.hpp"
 #include "../../output/Monitor.hpp"
+#include "../../managers/fullscreen/FullscreenController.hpp"
 
 using namespace Layout;
 
@@ -147,6 +148,9 @@ SP<CAlgorithm> CSpace::algorithm() const {
 }
 
 void CSpace::recalculate(eRecalculateReason reason) {
+    if (Fullscreen::controller()->m_layoutRecalcHeld)
+        return;
+
     recheckWorkArea();
 
     if (m_algorithm)
